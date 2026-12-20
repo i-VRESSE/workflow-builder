@@ -412,6 +412,12 @@ def config2schema(config):
                 }
                 prop['default'] = v['default']
                 prop['uniqueItems'] = True
+            elif k == 'scan_bases':
+                # For dnascan and rnascan modules
+                prop['items'] = {
+                    "type": "string"
+                }
+                prop['default'] = v['default']
             else:
                 raise ValueError(f"Don't know how to determine type of items of {v} from {k}")
         else:

@@ -68,25 +68,16 @@ global:
         $comment: If true, executes haddock3-analyse in self_contained mode and generates
           archives of the run_directory and of the analysis in two separated tgz files.
         type: boolean
-      cns_exec:
-        title: Path to the CNS executable
-        description: If not provided, HADDOCK3 will use the cns path configured during
-          the installation.
-        $comment: CNS is a required component to run HADDOCK. Ideally it should have
-          been configured during installation. If not you can specify with the cns_exec
-          parameter its path.
-        type: string
-        format: uri-reference
       ncores:
         default: 4
         title: Number of CPU cores
         description: Number of CPU cores to use for the CNS calculations. It is truncated
-          to max available CPUs  minus 1.
+          to max available CPUs minus 1 if max_cpus=false.
         $comment: Number of CPU cores to use for the CNS calculations. This will define
-          the number of concurrent jobs being executed. Note that is truncated to
-          the total number of available CPUs minus 1.
+          the number of concurrent jobs being executed. Note that it is truncated
+          to the total number of available CPUs minus 1 if max_cpus=false.
         type: number
-        maximum: 500
+        maximum: 9999
         minimum: 1
       max_cpus:
         default: true
@@ -101,17 +92,23 @@ global:
       mode:
         default: local
         title: Mode of execution
-        description: Mode of execution of the jobs, either local or using a batch
-          system.
-        $comment: Mode of execution of the jobs, either local or using a batch system.
-          Currently slurm and torque are supported. For the batch mode the queue command
-          must be specified in the queue parameter.
+        description: Mode of execution of the jobs, either local, or using a batch
+          system, MPI or the grid.
+        $comment: Mode of execution of the jobs. With local the jobs run as concurrent
+          processes on the current machine. With batch they are submitted to a batch
+          system; currently slurm and torque are supported and the queue command must
+          be specified in the queue parameter. With mpi they are distributed over
+          MPI, which requires the mpi optional dependencies to be installed. With
+          grid they are submitted to the DIRAC grid, falling back to local if the
+          grid is unreachable.
         type: string
         minLength: 0
         maxLength: 20
         enum:
         - local
         - batch
+        - mpi
+        - grid
       batch_type:
         default: slurm
         title: Batch system
@@ -208,9 +205,6 @@ global:
         ui:options:
           accept: .pdb
       ui:indexable: true
-    cns_exec:
-      ui:widget: file
-      ui:group: execution
     ncores:
       ui:group: execution
     max_cpus:
@@ -325,9 +319,9 @@ nodes:
         - CYM
         - DDZ
         - GLH
-        - HLY
         - HY3
         - HYP
+        - LYZ
         - M3L
         - MLY
         - MLZ
@@ -340,11 +334,20 @@ nodes:
         - TYP
         - TYS
         - CIR
+        - SLL
       plot:
         default: false
         title: Plot scanning data.
         description: Plot scanning data.
         $comment: Plot scanning data.
+        type: boolean
+      splitplot:
+        default: false
+        title: Split the scan plot into one panel per energy component.
+        description: One plot panel per energy component.
+        $comment: If true, the scan plot shows one separate panel per energy component
+          (HADDOCK score, van der Waals, electrostatics and desolvation). If false,
+          all components are overlaid in a single panel.
         type: boolean
       chains:
         default: []
@@ -395,6 +398,8 @@ nodes:
     scan_residue:
       ui:group: analysis
     plot:
+      ui:group: analysis
+    splitplot:
       ui:group: analysis
     chains:
       ui:group: analysis
@@ -582,7 +587,8 @@ nodes:
         title: Atoms to be considered during the analysis.
         description: Atoms to be considered during the analysis.
         $comment: Atoms to be considered during the analysis. If false (default),
-          only backbone atoms will be considered, otherwise all the heavy-atoms.
+          only backbone atoms (for protein and RNA) and nucleobases (for DNA) will
+          be considered, otherwise all the heavy-atoms.
         type: boolean
       keep_hetatm:
         default: false
@@ -951,7 +957,7 @@ nodes:
 - id: cgtoaa
   category: refinement
   label: Backmapping of Coarse-Grained structures into All-atom structures with CNS.
-  description: HADDOCK3 module energy minimization refinement.
+  description: HADDOCK3 module for CG to AA conversion.
   schema:
     type: object
     properties:
@@ -1907,6 +1913,229 @@ nodes:
     chordchart_datatype:
       ui:group: analysis
   tomlSchema: {}
+- id: deeprank
+  category: scoring
+  label: Deeprank scoring module.
+  description: HADDOCK3 module to perform deeprank-gnn-esm scoring.
+  schema:
+    type: object
+    properties:
+      score_type:
+        default: mean
+        title: Predicted fnat used to rank the models
+        description: Rank the models by the mean (mean) or minimum (min) predicted
+          fnat over all their interfaces, or by the predicted fnat of one interface
+          (pair).
+        $comment: deeprank-gnn-esm predicts the fnat of every interface (chain pair)
+          of a model. The models are ranked by the mean (mean) or the minimum (min)
+          of these predicted fnat values, or by the predicted fnat of the interface
+          between the chains chain_i and chain_j (pair). A larger fnat is better.
+          An interface without contacts has no prediction and counts as a fnat of
+          0 for pair; for mean and min it is left out, and a model without any interface
+          gets 0.
+        type: string
+        minLength: 3
+        maxLength: 4
+        enum:
+        - mean
+        - min
+        - pair
+      chain_i:
+        default: A
+        title: First chain ID
+        description: Chain ID of the first partner, used when score_type is pair.
+        $comment: Chain ID of the first partner of the interface used to rank the
+          models when score_type is pair.
+        type: string
+        minLength: 1
+        maxLength: 1
+        format: chain
+      chain_j:
+        default: B
+        title: Second chain ID
+        description: Chain ID of the second partner, used when score_type is pair.
+        $comment: Chain ID of the second partner of the interface used to rank the
+          models when score_type is pair.
+        type: string
+        minLength: 1
+        maxLength: 1
+        format: chain
+    required: []
+    additionalProperties: false
+  uiSchema:
+    score_type:
+      ui:group: scoring
+    chain_i:
+      ui:group: scoring
+    chain_j:
+      ui:group: scoring
+  tomlSchema: {}
+- id: dnascan
+  category: analysis
+  label: HADDOCK3 module for DNA base-pair scan.
+  description: HADDOCK3 module for DNA base-pair scan.
+  schema:
+    type: object
+    properties:
+      scan_bases:
+        default:
+        - DA
+        - DC
+        - DG
+        - DT
+        title: List of target DNA bases to test for each nucleotide.
+        description: List of target DNA bases tested for each selected interface nucleotide.
+        $comment: List of target DNA bases to be tested for each selected interface
+          nucleotide. Only the two-letter DNA residue names (DA, DC, DG, DT) are accepted;
+          one-letter names (A, C, G, U) denote RNA bases and are not supported. By
+          default all four bases are tested. The wild-type base is automatically skipped
+          for each nucleotide. As DNA is double stranded, the base-pairing partner
+          is always mutated to the Watson-Crick complement of the target base.
+        type: array
+        minItems: 1
+        maxItems: 4
+        items:
+          type: string
+      bp_cutoff:
+        default: 3.5
+        title: "Distance cutoff (\xC5) used to detect Watson-Crick base pairs."
+        description: "Distance cutoff (\xC5) used to detect Watson-Crick base pairs."
+        $comment: "Distance cutoff (\xC5) used to detect Watson-Crick base pairs from\
+          \ the distance between the hydrogen-bonding ring nitrogens (N1 of the purine\
+          \ and N3 of the pyrimidine). A canonical Watson-Crick pair has an N1...N3\
+          \ distance of about 2.8 \xC5; a small margin is allowed to tolerate energy-minimised\
+          \ or slightly distorted geometries."
+        type: number
+        maximum: 6.0
+        minimum: 2.5
+      resdic:
+        default: {}
+        title: List of residues to be mutated
+        description: List of residues to be mutated. By default all the interface
+          nucleotides are mutated.
+        $comment: List of residues to be mutated. By default all the interface nucleotides
+          are mutated. resdic_* is an expandable parameter. You can provide resdic_A,
+          resdic_B, resdic_C, etc, where the last capital letter is the chain identifier.
+        type: object
+        additionalProperties:
+          type: array
+          items:
+            type: number
+            format: residue
+            minItems: 0
+            maxItems: 100
+          uniqueItems: true
+          default: []
+        propertyNames:
+          pattern: ^[A-Z]$
+          format: chain
+        maxPropertiesFrom: molecules
+      int_cutoff:
+        default: 5.0
+        title: "Distance cutoff (\xC5) used to define interface contacts."
+        description: "Distance cutoff (\xC5) used to define interface contacts between\
+          \ two interacting molecules."
+        $comment: "Distance cutoff (\xC5) used to define interface contacts between\
+          \ two interacting molecules."
+        type: number
+        maximum: 20.0
+        minimum: 1.0
+      output_bfactor:
+        default: false
+        title: Dump the input models with the rescaled delta_score written in the
+          b-factor column.
+        description: Dump the input models with the rescaled delta_score written in
+          the b-factor column.
+        $comment: Dump the input models with the rescaled delta_score written in the
+          b-factor column. Those files do not contain the mutations, but rather will
+          display the normalized (between 0 and 100) delta HADDOCK score (100 * (delta_score
+          - min_score) / (max_score - min_score)), averaged over the tested base pairs,
+          in the b-factor column. Both nucleotides of each base pair receive the same
+          value. The higher the b-factor, the more favourable (or less unfavourable)
+          the mutations. You can color the PDB files according to this attribute (in
+          pymol, type "spectrum b")
+        type: boolean
+      plot:
+        default: false
+        title: Plot scanning data.
+        description: Plot scanning data.
+        $comment: Plot scanning data.
+        type: boolean
+      splitplot:
+        default: false
+        title: Split the scan plot into one panel per energy component.
+        description: One plot panel per energy component.
+        $comment: If true, the scan plot shows one separate panel per energy component
+          (HADDOCK score, van der Waals, electrostatics and desolvation). If false,
+          all components are overlaid in a single panel.
+        type: boolean
+      chains:
+        default: []
+        title: ChainIDs to be considered for the scanning.
+        description: ChainIDs to be considered for the scanning.
+        $comment: ChainIDs to be considered for the scanning. If empty, all the chains
+          will be considered. If not empty, only residues part of the specified chains
+          will be mutated. Do not use this parameter if you are using the resdic_*
+          parameter.
+        type: array
+        minItems: 0
+        maxItems: 10
+        items:
+          type: string
+          format: chain
+      output_mutants:
+        default: false
+        title: Dump the mutated, energy-minimized PDB files.
+        description: Dump the mutated, energy-minimized PDB files.
+        $comment: Dump the mutated, energy-minimized PDB files. As the number of mutants
+          can be very large, this option is allowed only when a single model is provided
+          in input.
+        type: boolean
+      ligand_param_fname:
+        title: Custom ligand parameter file
+        description: Ligand parameter file in CNS format
+        $comment: Ligand parameter file in CNS format, for any ligand/residues/molecules
+          not supported by default by HADDOCK.
+        type: string
+        format: uri-reference
+      ligand_top_fname:
+        title: Custom ligand topology file
+        description: Ligand topology file in CNS format
+        $comment: Ligand topology file in CNS format containing the ligand topologies
+          (atoms, masses, charges, bond definitions...) for any ligand not supported
+          by default by HADDOCK
+        type: string
+        format: uri-reference
+    required: []
+    additionalProperties: false
+  uiSchema:
+    scan_bases:
+      ui:group: analysis
+    bp_cutoff:
+      ui:group: analysis
+    resdic:
+      ui:group: analysis
+    int_cutoff:
+      ui:group: analysis
+    output_bfactor:
+      ui:group: analysis
+    plot:
+      ui:group: analysis
+    splitplot:
+      ui:group: analysis
+    chains:
+      ui:group: analysis
+    output_mutants:
+      ui:group: analysis
+    ligand_param_fname:
+      ui:widget: file
+      ui:group: force field
+    ligand_top_fname:
+      ui:widget: file
+      ui:group: force field
+  tomlSchema:
+    resdic:
+      indexed: true
 - id: emref
   category: refinement
   label: Energy minimization refinement with CNS.
@@ -2025,10 +2254,11 @@ nodes:
         title: Contact restraints
         description: Contact restraints between molecules
         $comment: Contact restraints between molecules. These are defined as ambiguous
-          distance restraint between each residue of a molecule and all residues of
-          the other molecules with 5A from that residue. This can be used to restraint
-          the contacts between the interfaces. Note that this can generate a large
-          number of ambiguous restraints and slow down the computations
+          distance restraints between each residue of a molecule within 5A of another
+          molecule and all residues of the other molecules within 5A of that molecule.
+          This can be used to restrain the contacts between the interfaces. Note that
+          this can generate a large number of ambiguous restraints and slow down the
+          computations.
         type: boolean
       kcont:
         default: 1.0
@@ -2065,14 +2295,18 @@ nodes:
         title: Define automatically backbone dihedral angle restraints
         description: If turned on, this option will automatically defined backbone
           dihedral angle restraints for the selected regions.
-        $comment: This option allows to utomatically defined backbone dihedral angle
+        $comment: This option allows to automatically defined backbone dihedral angle
           restraints for the selected regions. The restraints will be defined for
           the phi and psi backbone dihedral angles of amino acids, with the target
-          value taken from the measured angle in the input structure, and the error
-          bound defined by the error_dih parameter. Those restraints can be applied
-          to the entire structure (all), the alpha/beta secondary structure elements
-          (alphabeta) or only to the alpha helical regions (alpha). Those are automatically
-          detected based on the measured dihedral angle combinations.
+          value taken from the measured angle in the input structure if the measured
+          values lies within the corresponding window. The window within which alpha
+          helix is detected is phi in [-77;-37] and psi in [-67;-27]. The window within
+          which beta strand is detected is phi in [-145;-105] and psi in [105;145].
+          The error bound for all angles is defined by the error_dih parameter. Those
+          restraints can be applied to the entire structure (all), the alpha/beta
+          secondary structure elements (alphabeta) or only to the alpha helical regions
+          (alpha). Those are automatically detected based on the measured dihedral
+          angle combinations.
         type: string
         minLength: 0
         maxLength: 100
@@ -2083,10 +2317,12 @@ nodes:
         - alphabeta
       error_dih:
         default: 10
-        title: Force constant for backbone dihedral angle restraints
-        description: Force constant for backbone dihedral angle restraints (ssdihed
+        title: Error margin for backbone dihedral angle restraints
+        description: Error margin for for backbone dihedral angle restraints (ssdihed
           option)
-        $comment: Force constant for backbone dihedral angle restraints (ssdihed option)
+        $comment: This parameter defines a range of angle values, within which dihedral
+          restrains are satisfied. The starting point (middle of the range) is defined
+          by ssdihed option for each dihedral angle.
         type: number
         maximum: 180
         minimum: 0
@@ -2098,7 +2334,8 @@ nodes:
         $comment: 'This option allows to restraint the conformation of nucleic acids
           based on the values from the input structures. The following restraints
           will be automatically defined: - single base planarity - sugar pucker -
-          phosphate backbone diherdral angle restraints - Watson-Crick base pairing'
+          phosphate backbone dihedral angle restraints - Watson-Crick and Hoogsteen
+          base pairing'
         type: boolean
       sym_on:
         default: false
@@ -4056,10 +4293,11 @@ nodes:
         title: Contact restraints
         description: Contact restraints between molecules
         $comment: Contact restraints between molecules. These are defined as ambiguous
-          distance restraint between each residue of a molecule and all residues of
-          the other molecules with 5A from that residue. This can be used to restraint
-          the contacts between the interfaces. Note that this can generate a large
-          number of ambiguous restraints and slow down the computations
+          distance restraints between each residue of a molecule within 5A of another
+          molecule and all residues of the other molecules within 5A of that molecule.
+          This can be used to restrain the contacts between the interfaces. Note that
+          this can generate a large number of ambiguous restraints and slow down the
+          computations.
         type: boolean
       kcont:
         default: 1.0
@@ -4167,14 +4405,18 @@ nodes:
         title: Define automatically backbone dihedral angle restraints
         description: If turned on, this option will automatically defined backbone
           dihedral angle restraints for the selected regions.
-        $comment: This option allows to utomatically defined backbone dihedral angle
+        $comment: This option allows to automatically defined backbone dihedral angle
           restraints for the selected regions. The restraints will be defined for
           the phi and psi backbone dihedral angles of amino acids, with the target
-          value taken from the measured angle in the input structure, and the error
-          bound defined by the error_dih parameter. Those restraints can be applied
-          to the entire structure (all), the alpha/beta secondary structure elements
-          (alphabeta) or only to the alpha helical regions (alpha). Those are automatically
-          detected based on the measured dihedral angle combinations.
+          value taken from the measured angle in the input structure if the measured
+          values lies within the corresponding window. The window within which alpha
+          helix is detected is phi in [-77;-37] and psi in [-67;-27]. The window within
+          which beta strand is detected is phi in [-145;-105] and psi in [105;145].
+          The error bound for all angles is defined by the error_dih parameter. Those
+          restraints can be applied to the entire structure (all), the alpha/beta
+          secondary structure elements (alphabeta) or only to the alpha helical regions
+          (alpha). Those are automatically detected based on the measured dihedral
+          angle combinations.
         type: string
         minLength: 0
         maxLength: 100
@@ -4200,7 +4442,8 @@ nodes:
         $comment: 'This option allows to restraint the conformation of nucleic acids
           based on the values from the input structures. The following restraints
           will be automatically defined: - single base planarity - sugar pucker -
-          phosphate backbone diherdral angle restraints - Watson-Crick base pairing'
+          phosphate backbone dihedral angle restraints - Watson-Crick and Hoogsteen
+          base pairing'
         type: boolean
       sym_on:
         default: false
@@ -6174,10 +6417,11 @@ nodes:
         title: Contact restraints
         description: Contact restraints between molecules
         $comment: Contact restraints between molecules. These are defined as ambiguous
-          distance restraint between each residue of a molecule and all residues of
-          the other molecules with 5A from that residue. This can be used to restraint
-          the contacts between the interfaces. Note that this can generate a large
-          number of ambiguous restraints and slow down the computations
+          distance restraints between each residue of a molecule within 5A of another
+          molecule and all residues of the other molecules within 5A of that molecule.
+          This can be used to restrain the contacts between the interfaces. Note that
+          this can generate a large number of ambiguous restraints and slow down the
+          computations.
         type: boolean
       kcont:
         default: 1.0
@@ -6255,14 +6499,18 @@ nodes:
         title: Define automatically backbone dihedral angle restraints
         description: If turned on, this option will automatically defined backbone
           dihedral angle restraints for the selected regions.
-        $comment: This option allows to utomatically defined backbone dihedral angle
+        $comment: This option allows to automatically defined backbone dihedral angle
           restraints for the selected regions. The restraints will be defined for
           the phi and psi backbone dihedral angles of amino acids, with the target
-          value taken from the measured angle in the input structure, and the error
-          bound defined by the error_dih parameter. Those restraints can be applied
-          to the entire structure (all), the alpha/beta secondary structure elements
-          (alphabeta) or only to the alpha helical regions (alpha). Those are automatically
-          detected based on the measured dihedral angle combinations.
+          value taken from the measured angle in the input structure if the measured
+          values lies within the corresponding window. The window within which alpha
+          helix is detected is phi in [-77;-37] and psi in [-67;-27]. The window within
+          which beta strand is detected is phi in [-145;-105] and psi in [105;145].
+          The error bound for all angles is defined by the error_dih parameter. Those
+          restraints can be applied to the entire structure (all), the alpha/beta
+          secondary structure elements (alphabeta) or only to the alpha helical regions
+          (alpha). Those are automatically detected based on the measured dihedral
+          angle combinations.
         type: string
         minLength: 0
         maxLength: 100
@@ -6288,7 +6536,8 @@ nodes:
         $comment: 'This option allows to restraint the conformation of nucleic acids
           based on the values from the input structures. The following restraints
           will be automatically defined: - single base planarity - sugar pucker -
-          phosphate backbone diherdral angle restraints - Watson-Crick base pairing'
+          phosphate backbone dihedral angle restraints - Watson-Crick and Hoogsteen
+          base pairing'
         type: boolean
       sym_on:
         default: false
@@ -7913,10 +8162,11 @@ nodes:
         title: Contact restraints
         description: Contact restraints between molecules
         $comment: Contact restraints between molecules. These are defined as ambiguous
-          distance restraint between each residue of a molecule and all residues of
-          the other molecules with 5A from that residue. This can be used to restraint
-          the contacts between the interfaces. Note that this can generate a large
-          number of ambiguous restraints and slow down the computations
+          distance restraints between each residue of a molecule within 5A of another
+          molecule and all residues of the other molecules within 5A of that molecule.
+          This can be used to restrain the contacts between the interfaces. Note that
+          this can generate a large number of ambiguous restraints and slow down the
+          computations.
         type: boolean
       kcont:
         default: 1.0
@@ -7930,14 +8180,18 @@ nodes:
         title: Define automatically backbone dihedral angle restraints
         description: If turned on, this option will automatically defined backbone
           dihedral angle restraints for the selected regions.
-        $comment: This option allows to utomatically defined backbone dihedral angle
+        $comment: This option allows to automatically defined backbone dihedral angle
           restraints for the selected regions. The restraints will be defined for
           the phi and psi backbone dihedral angles of amino acids, with the target
-          value taken from the measured angle in the input structure, and the error
-          bound defined by the error_dih parameter. Those restraints can be applied
-          to the entire structure (all), the alpha/beta secondary structure elements
-          (alphabeta) or only to the alpha helical regions (alpha). Those are automatically
-          detected based on the measured dihedral angle combinations.
+          value taken from the measured angle in the input structure if the measured
+          values lies within the corresponding window. The window within which alpha
+          helix is detected is phi in [-77;-37] and psi in [-67;-27]. The window within
+          which beta strand is detected is phi in [-145;-105] and psi in [105;145].
+          The error bound for all angles is defined by the error_dih parameter. Those
+          restraints can be applied to the entire structure (all), the alpha/beta
+          secondary structure elements (alphabeta) or only to the alpha helical regions
+          (alpha). Those are automatically detected based on the measured dihedral
+          angle combinations.
         type: string
         minLength: 0
         maxLength: 100
@@ -7953,7 +8207,7 @@ nodes:
           option)
         $comment: Force constant for backbone dihedral angle restraints (ssdihed option)
         type: number
-        maximum: 1000
+        maximum: 180
         minimum: 0
       dnarest_on:
         default: false
@@ -7963,7 +8217,8 @@ nodes:
         $comment: 'This option allows to restraint the conformation of nucleic acids
           based on the values from the input structures. The following restraints
           will be automatically defined: - single base planarity - sugar pucker -
-          phosphate backbone diherdral angle restraints - Watson-Crick base pairing'
+          phosphate backbone dihedral angle restraints - Watson-Crick and Hoogsteen
+          base pairing'
         type: boolean
       ligand_param_fname:
         title: Custom ligand parameter file
@@ -10006,6 +10261,154 @@ nodes:
   tomlSchema:
     resdic:
       indexed: true
+- id: rnascan
+  category: analysis
+  label: HADDOCK3 module for RNA base scan.
+  description: HADDOCK3 module for RNA base scan.
+  schema:
+    type: object
+    properties:
+      scan_bases:
+        default:
+        - A
+        - C
+        - G
+        - U
+        title: List of target RNA bases to test for each nucleotide.
+        description: List of target RNA bases tested for each selected interface nucleotide.
+        $comment: List of target RNA bases (A, C, G, U) to be tested for each selected
+          interface nucleotide. By default all four bases are tested. The wild-type
+          base is automatically skipped for each nucleotide.
+        type: array
+        minItems: 1
+        maxItems: 4
+        items:
+          type: string
+      resdic:
+        default: {}
+        title: List of residues to be mutated
+        description: List of residues to be mutated. By default all the interface
+          nucleotides are mutated.
+        $comment: List of residues to be mutated. By default all the interface nucleotides
+          are mutated. resdic_* is an expandable parameter. You can provide resdic_A,
+          resdic_B, resdic_C, etc, where the last capital letter is the chain identifier.
+        type: object
+        additionalProperties:
+          type: array
+          items:
+            type: number
+            format: residue
+            minItems: 0
+            maxItems: 100
+          uniqueItems: true
+          default: []
+        propertyNames:
+          pattern: ^[A-Z]$
+          format: chain
+        maxPropertiesFrom: molecules
+      int_cutoff:
+        default: 5.0
+        title: "Distance cutoff (\xC5) used to define interface contacts."
+        description: "Distance cutoff (\xC5) used to define interface contacts between\
+          \ two interacting molecules."
+        $comment: "Distance cutoff (\xC5) used to define interface contacts between\
+          \ two interacting molecules."
+        type: number
+        maximum: 20.0
+        minimum: 1.0
+      output_bfactor:
+        default: false
+        title: Dump the input models with the rescaled delta_score written in the
+          b-factor column.
+        description: Dump the input models with the rescaled delta_score written in
+          the b-factor column.
+        $comment: Dump the input models with the rescaled delta_score written in the
+          b-factor column. Those files do not contain the mutations, but rather will
+          display the normalized (between 0 and 100) delta HADDOCK score (100 * (delta_score
+          - min_score) / (max_score - min_score)), averaged over the tested bases,
+          in the b-factor column. The higher the b-factor, the more favourable (or
+          less unfavourable) the mutations. You can color the PDB files according
+          to this attribute (in pymol, type "spectrum b")
+        type: boolean
+      plot:
+        default: false
+        title: Plot scanning data.
+        description: Plot scanning data.
+        $comment: Plot scanning data.
+        type: boolean
+      splitplot:
+        default: false
+        title: Split the scan plot into one panel per energy component.
+        description: One plot panel per energy component.
+        $comment: If true, the scan plot shows one separate panel per energy component
+          (HADDOCK score, van der Waals, electrostatics and desolvation). If false,
+          all components are overlaid in a single panel.
+        type: boolean
+      chains:
+        default: []
+        title: ChainIDs to be considered for the scanning.
+        description: ChainIDs to be considered for the scanning.
+        $comment: ChainIDs to be considered for the scanning. If empty, all the chains
+          will be considered. If not empty, only residues part of the specified chains
+          will be mutated. Do not use this parameter if you are using the resdic_*
+          parameter.
+        type: array
+        minItems: 0
+        maxItems: 10
+        items:
+          type: string
+          format: chain
+      output_mutants:
+        default: false
+        title: Dump the mutated, energy-minimized PDB files.
+        description: Dump the mutated, energy-minimized PDB files.
+        $comment: Dump the mutated, energy-minimized PDB files. As the number of mutants
+          can be very large, this option is allowed only when a single model is provided
+          in input.
+        type: boolean
+      ligand_param_fname:
+        title: Custom ligand parameter file
+        description: Ligand parameter file in CNS format
+        $comment: Ligand parameter file in CNS format, for any ligand/residues/molecules
+          not supported by default by HADDOCK.
+        type: string
+        format: uri-reference
+      ligand_top_fname:
+        title: Custom ligand topology file
+        description: Ligand topology file in CNS format
+        $comment: Ligand topology file in CNS format containing the ligand topologies
+          (atoms, masses, charges, bond definitions...) for any ligand not supported
+          by default by HADDOCK
+        type: string
+        format: uri-reference
+    required: []
+    additionalProperties: false
+  uiSchema:
+    scan_bases:
+      ui:group: analysis
+    resdic:
+      ui:group: analysis
+    int_cutoff:
+      ui:group: analysis
+    output_bfactor:
+      ui:group: analysis
+    plot:
+      ui:group: analysis
+    splitplot:
+      ui:group: analysis
+    chains:
+      ui:group: analysis
+    output_mutants:
+      ui:group: analysis
+    ligand_param_fname:
+      ui:widget: file
+      ui:group: force field
+    ligand_top_fname:
+      ui:widget: file
+      ui:group: force field
+  tomlSchema:
+    resdic:
+      indexed: true
 - id: sasascore
   category: scoring
   label: Surface accessibility scoring module.
@@ -10108,10 +10511,19 @@ nodes:
         type: number
         maximum: 50000
         minimum: 1
+      sort_ascending:
+        default: true
+        title: Sort in ascending order
+        description: Sort in ascending order.
+        $comment: "Sort in ascending order. \u201Csort_ascending = false\u201D should\
+          \ be used when a higher score corresponds to a better predicted model quality."
+        type: boolean
     required: []
     additionalProperties: false
   uiSchema:
     select:
+      ui:group: analysis
+    sort_ascending:
       ui:group: analysis
   tomlSchema: {}
 - id: seletopclusts
@@ -10154,6 +10566,25 @@ nodes:
         type: string
         minLength: 2
         maxLength: 15
+      sort_ascending:
+        default: true
+        title: Sort in ascending order
+        description: Sort in ascending order.
+        $comment: "Sort in ascending order.  \u201Csort_ascending = false\u201D should\
+          \ be used when a higher score corresponds to a better predicted model quality\
+          \ and is only used if \u201Csortby\u201D is set to \"score\"."
+        type: boolean
+      cluster_score_threshold:
+        default: 4
+        title: Number of models used to compute a cluster's average score
+        description: Number of best-scoring models per cluster used to compute its
+          average score. By default 4.
+        $comment: When ranking clusters by 'score', the average score of this many
+          best-scoring models of each cluster is used to define the cluster rank.
+          By default 4.
+        type: number
+        maximum: 99999
+        minimum: 1
     required: []
     additionalProperties: false
   uiSchema:
@@ -10162,6 +10593,10 @@ nodes:
     top_models:
       ui:group: analysis
     sortby:
+      ui:group: analysis
+    sort_ascending:
+      ui:group: analysis
+    cluster_score_threshold:
       ui:group: analysis
   tomlSchema: {}
 - id: topoaa
@@ -10181,7 +10616,7 @@ nodes:
           to the lowest electrostatic energy'
         type: boolean
       autotoppar:
-        default: false
+        default: true
         title: Automatically generate topologies and parameters for unknown atoms
         description: Automatically generate topologies and parameters for unknown
           atoms
@@ -10190,12 +10625,13 @@ nodes:
       delenph:
         default: true
         title: Keep or remove non-polar hydrogen atoms
-        description: If set to true, non-polar hydrogen atoms will be discarded to
-          save computing time
+        description: If set to true, non-polar hydrogen atoms (except the HA kept
+          for CA improper definition) will be discarded to save computing time
         $comment: Since HADDOCK uses a united atom force field, the non-polar hydrogen
           atoms can be in principle discarded. This saves computing time. However
           this should not be done if you are defining distance restraints to specific
-          hydrogen atoms (e.g. when using NMR distance restraints).
+          hydrogen atoms (e.g. when using NMR distance restraints). Note the HA hydrogen
+          atoms are kept for the definition of the CA improper dihedral angle.
         type: boolean
       hydrogen_build:
         default: all
@@ -10329,7 +10765,7 @@ nodes:
               default: false
               title: C-ter topology
               description: Define if C-terminus should be charged or uncharged
-              $comment: This option defines how N-terminus residue should be. If false
+              $comment: This option defines how C-terminus residue should be. If false
                 (default), C-ter will be an uncharged CO, as it would be in a peptide
                 bond. If true, C-ter will be a charged COO-.
               type: boolean
